@@ -8,12 +8,15 @@ to prevent LRZ cache corruption from bi-directional depth testing across multi-d
 passes. In GMEM passes where LRZ is disabled, bi-directional updates are likewise
 disabled to preserve consistent hardware depth-culling state.
 
+Upstream Mesa already plumbs force_bi_dir_lrz_disable through the bin control
+helper and sets it for FDM passes; this patch only adds the A8XX cases.
+
 Run from Mesa source root. Idempotent and safe to run multiple times.
 """
 import sys
 
 NAME = "53-a8xx-lrz-bidir-disable.py"
-MARKER = "force_bi_dir_lrz_disable"
+MARKER = ".force_bi_dir_lrz_disable = CHIP >= A8XX"
 
 CMD_BUF = "src/freedreno/vulkan/tu_cmd_buffer.cc"
 LRZ_CC = "src/freedreno/vulkan/tu_lrz.cc"
@@ -21,22 +24,11 @@ LRZ_CC = "src/freedreno/vulkan/tu_lrz.cc"
 EDITS = [
     (
         CMD_BUF,
-        "   bool cons_vis_in_binning;\n};\n",
-        "   bool cons_vis_in_binning;\n   bool force_bi_dir_lrz_disable;\n};\n",
-        1,
-    ),
-    (
-        CMD_BUF,
-        "                                 .cons_vis_in_binning = p.cons_vis_in_binning, ));\n",
-        "                                 .cons_vis_in_binning = p.cons_vis_in_binning,\n"
-        "                                 .force_bi_dir_lrz_disable = p.force_bi_dir_lrz_disable, ));\n",
-        1,
-    ),
-    (
-        CMD_BUF,
-        "         .force_lrz_dis = CHIP >= A7XX && disable_lrz,\n      });\n",
         "         .force_lrz_dis = CHIP >= A7XX && disable_lrz,\n"
-        "         .force_bi_dir_lrz_disable = CHIP >= A8XX && disable_lrz,\n      });\n",
+        "         .force_bi_dir_lrz_disable = cmd->state.pass->has_fdm,\n      });\n",
+        "         .force_lrz_dis = CHIP >= A7XX && disable_lrz,\n"
+        "         .force_bi_dir_lrz_disable = cmd->state.pass->has_fdm ||\n"
+        "                                     (CHIP >= A8XX && disable_lrz),\n      });\n",
         1,
     ),
     (
