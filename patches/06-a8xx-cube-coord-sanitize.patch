@@ -10,19 +10,19 @@ its lighting pass normalizes a zero vector, which gives NaN.
 Such directions give undefined results, so on A8XX replace NaN components
 with zero, clamp to finite values and turn the zero vector into +Z.
 ---
- src/freedreno/common/freedreno_dev_info.h |  5 ++
+ src/freedreno/common/freedreno_dev_info.h |  5 +++
  src/freedreno/common/freedreno_devices.py |  1 +
- src/freedreno/ir3/ir3_nir.c               | 58 +++++++++++++++++++++++
+ src/freedreno/ir3/ir3_nir.c               | 58 +++++++++++++++++++++++++++++++
  3 files changed, 64 insertions(+)
 
 diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
-index d0be37be..336142f6 100644
+index 86ffea86..c5bf1075 100644
 --- a/src/freedreno/common/freedreno_dev_info.h
 +++ b/src/freedreno/common/freedreno_dev_info.h
-@@ -483,6 +483,11 @@ struct fd_dev_info {
- 
-       /* On a750+ SUBPASS_FENCE also implicitly does CCU_RESOLVE_CLEAN */
-       bool subpass_fence_cleans_resolve;
+@@ -598,6 +598,11 @@ struct fd_dev_info {
+        * together.
+        */
+       bool has_fs_wave_pair_mode;
 +
 +      /* On a8xx sampling a cube map with a direction that has no defined
 +       * face projection (NaN, the zero vector) may hang the GPU.
@@ -32,22 +32,22 @@ index d0be37be..336142f6 100644
  
  #define FD_QUIRK(info, name) (info)->quirks.name
 diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
-index 8f4f4328..2fa865de 100644
+index 00f89452..2c246f04 100644
 --- a/src/freedreno/common/freedreno_devices.py
 +++ b/src/freedreno/common/freedreno_devices.py
-@@ -1462,6 +1462,7 @@ a8xx_base = GPUProps(
+@@ -1440,6 +1440,7 @@ a8xx_base = GPUProps(
          round_robin_errata = False,
          max_texel_buffer_range_elements = (1 << 29) - 1,
          max_storage_buffer_range_bytes = (1 << 31) - 1,
 +        cube_coord_hang_quirk = True,
  
          QCTDD10204462 = False,
-         QCTDD11147232 = False,
+         QCTDD10497382 = False,
 diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
-index df8e07b1..1937a9a1 100644
+index 6cc08f09..f495fe7e 100644
 --- a/src/freedreno/ir3/ir3_nir.c
 +++ b/src/freedreno/ir3/ir3_nir.c
-@@ -721,6 +721,61 @@ ir3_nir_min_lod_workaround(nir_shader *shader)
+@@ -752,6 +752,61 @@ ir3_nir_min_lod_workaround(nir_shader *shader)
        nir_metadata_control_flow, NULL);
  }
  
@@ -109,7 +109,7 @@ index df8e07b1..1937a9a1 100644
  void
  ir3_finalize_nir(struct ir3_compiler *compiler,
                   const struct ir3_shader_nir_options *options,
-@@ -791,6 +846,9 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
+@@ -822,6 +877,9 @@ ir3_finalize_nir(struct ir3_compiler *compiler,
     NIR_PASS(_, s, ir3_nir_lower_sparse_residency);
     NIR_PASS(_, s, ir3_nir_min_lod_workaround);
  
