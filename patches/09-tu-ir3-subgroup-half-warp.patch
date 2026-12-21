@@ -11,12 +11,12 @@ waves, each half of a wave acting as one subgroup. The lowering stays free
 of divergent control flow: the scan macros lose invocations when placed in
 both sides of a divergent branch.
 ---
- src/freedreno/ir3/ir3_lower_subgroups.c | 290 ++++++++++++++++++++++++
+ src/freedreno/ir3/ir3_lower_subgroups.c | 290 ++++++++++++++++++++++++++++++++
  src/freedreno/ir3/ir3_nir.c             |   3 +
  src/freedreno/ir3/ir3_nir.h             |   1 +
  src/freedreno/ir3/ir3_shader.c          |   6 +
  src/freedreno/ir3/ir3_shader.h          |   2 +
- src/freedreno/vulkan/tu_device.cc       |  22 +-
+ src/freedreno/vulkan/tu_device.cc       |  22 ++-
  src/freedreno/vulkan/tu_pipeline.cc     |   8 +-
  src/freedreno/vulkan/tu_pipeline.h      |   1 +
  src/freedreno/vulkan/tu_shader.cc       |   6 +-
@@ -321,10 +321,10 @@ index c3542897..cb9ad27b 100644
 +   return progress;
 +}
 diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
-index 4e1961fc..df8e07b1 100644
+index f495fe7e..f3e86ad0 100644
 --- a/src/freedreno/ir3/ir3_nir.c
 +++ b/src/freedreno/ir3/ir3_nir.c
-@@ -1058,6 +1058,9 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
+@@ -1156,6 +1156,9 @@ ir3_nir_post_finalize(struct ir3_shader *shader)
         * it here. Beyond this point nir_intrinsic_load_subgroup_size will return
         * the "real" subgroup size.
         */
@@ -335,7 +335,7 @@ index 4e1961fc..df8e07b1 100644
        ir3_shader_get_subgroup_size(compiler, &shader->options, s->info.stage,
                                     &subgroup_size, &max_subgroup_size);
 diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
-index 4e9cff95..5e35cd1b 100644
+index 2bb0956a..3f8f0ac4 100644
 --- a/src/freedreno/ir3/ir3_nir.h
 +++ b/src/freedreno/ir3/ir3_nir.h
 @@ -119,6 +119,7 @@ nir_def *ir3_nir_try_propagate_bit_shift(nir_builder *b,
@@ -347,10 +347,10 @@ index 4e9cff95..5e35cd1b 100644
  nir_def *ir3_get_shared_driver_ubo(nir_builder *b,
                                     const struct ir3_driver_ubo *ubo);
 diff --git a/src/freedreno/ir3/ir3_shader.c b/src/freedreno/ir3/ir3_shader.c
-index eff9791f..ef4e6069 100644
+index c0f2d4c3..c8fa0b63 100644
 --- a/src/freedreno/ir3/ir3_shader.c
 +++ b/src/freedreno/ir3/ir3_shader.c
-@@ -1391,6 +1391,12 @@ ir3_shader_get_subgroup_size(const struct ir3_compiler *compiler,
+@@ -1400,6 +1400,12 @@ ir3_shader_get_subgroup_size(const struct ir3_compiler *compiler,
     case IR3_DOUBLE_ONLY:
        *subgroup_size = *max_subgroup_size = compiler->info->threadsize_base * 2;
        break;
@@ -364,10 +364,10 @@ index eff9791f..ef4e6069 100644
        /* For vertex stages, we know the wavesize will never be doubled.
         * Lower subgroup_size here, to avoid having to deal with it when
 diff --git a/src/freedreno/ir3/ir3_shader.h b/src/freedreno/ir3/ir3_shader.h
-index 70bdda33..9656b529 100644
+index 2f1269bd..cfe5dc2b 100644
 --- a/src/freedreno/ir3/ir3_shader.h
 +++ b/src/freedreno/ir3/ir3_shader.h
-@@ -144,6 +144,8 @@ enum ir3_wavesize_option {
+@@ -145,6 +145,8 @@ enum ir3_wavesize_option {
     IR3_SINGLE_ONLY,
     IR3_SINGLE_OR_DOUBLE,
     IR3_DOUBLE_ONLY,
@@ -377,10 +377,10 @@ index 70bdda33..9656b529 100644
  
  /**
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 12c21f1e..767c7f28 100644
+index d735338c..a8c1d6d1 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -211,6 +211,16 @@ tu_subgroup_size(const struct tu_physical_device *device)
+@@ -206,6 +206,16 @@ tu_subgroup_size(const struct tu_physical_device *device)
            (device->expose_double_threadsize ? 2 : 1);
  }
  
@@ -397,15 +397,15 @@ index 12c21f1e..767c7f28 100644
  static void
  get_device_extensions(const struct tu_physical_device *device,
                        struct vk_device_extension_table *ext)
-@@ -1128,15 +1138,15 @@ static void
+@@ -1118,16 +1128,16 @@ static void
  tu_get_physical_device_properties_1_3(struct tu_physical_device *pdevice,
                                        struct vk_properties *p)
  {
 -   p->minSubgroupSize = pdevice->info->threadsize_base;
 +   p->minSubgroupSize = tu_min_subgroup_size(pdevice);
     p->maxSubgroupSize = tu_subgroup_size(pdevice);
--   p->maxComputeWorkgroupSubgroups = pdevice->info->max_waves;
-+   p->maxComputeWorkgroupSubgroups = pdevice->info->max_waves *
+-   p->maxComputeWorkgroupSubgroups = pdevice->info->max_wg_waves;
++   p->maxComputeWorkgroupSubgroups = pdevice->info->max_wg_waves *
 +      pdevice->info->threadsize_base / p->minSubgroupSize;
     /* Only compute and fragment shaders can run with a doubled wave size, the
 -    * geometry stages always run at threadsize_base.  So when we expose more
@@ -419,11 +419,12 @@ index 12c21f1e..767c7f28 100644
 +      !pdevice->expose_double_threadsize
           ? VK_SHADER_STAGE_ALL
           : (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+ 
 diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
-index 569bf613..d314496f 100644
+index 7ddec136..1f1da9b0 100644
 --- a/src/freedreno/vulkan/tu_pipeline.cc
 +++ b/src/freedreno/vulkan/tu_pipeline.cc
-@@ -1525,6 +1525,10 @@ tu_append_executable(struct tu_pipeline *pipeline,
+@@ -1536,6 +1536,10 @@ tu_append_executable(struct tu_pipeline *pipeline,
     struct tu_pipeline_executable exe = {
        .stage = variant->type,
        .stats = variant->info,
@@ -434,7 +435,7 @@ index 569bf613..d314496f 100644
        .is_binning = variant->binning_pass,
        .nir_from_spirv = nir_from_spirv,
        .nir_final = ralloc_strdup(pipeline->executables_mem_ctx, variant->disasm_info.nir),
-@@ -5202,7 +5206,6 @@ tu_GetPipelineExecutablePropertiesKHR(
+@@ -5266,7 +5270,6 @@ tu_GetPipelineExecutablePropertiesKHR(
        uint32_t* pExecutableCount,
        VkPipelineExecutablePropertiesKHR* pProperties)
  {
@@ -442,7 +443,7 @@ index 569bf613..d314496f 100644
     VK_FROM_HANDLE(tu_pipeline, pipeline, pPipelineInfo->pipeline);
     VK_OUTARRAY_MAKE_TYPED(VkPipelineExecutablePropertiesKHR, out,
                            pProperties, pExecutableCount);
-@@ -5219,8 +5222,7 @@ tu_GetPipelineExecutablePropertiesKHR(
+@@ -5283,8 +5286,7 @@ tu_GetPipelineExecutablePropertiesKHR(
  
           VK_COPY_STR(props->description, _mesa_shader_stage_to_string(stage));
  
@@ -453,10 +454,10 @@ index 569bf613..d314496f 100644
     }
  
 diff --git a/src/freedreno/vulkan/tu_pipeline.h b/src/freedreno/vulkan/tu_pipeline.h
-index 31bf5c4e..b3a9305c 100644
+index f9b4c7c0..b307cb14 100644
 --- a/src/freedreno/vulkan/tu_pipeline.h
 +++ b/src/freedreno/vulkan/tu_pipeline.h
-@@ -163,6 +163,7 @@ struct tu_pipeline_executable {
+@@ -168,6 +168,7 @@ struct tu_pipeline_executable {
     mesa_shader_stage stage;
  
     struct ir3_info stats;
@@ -465,10 +466,10 @@ index 31bf5c4e..b3a9305c 100644
  
     char *nir_from_spirv;
 diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
-index 8ed25ac8..40575454 100644
+index c383d49f..101f2c0f 100644
 --- a/src/freedreno/vulkan/tu_shader.cc
 +++ b/src/freedreno/vulkan/tu_shader.cc
-@@ -4149,7 +4149,11 @@ tu_shader_key_subgroup_size(struct tu_shader_key *key,
+@@ -4104,7 +4104,11 @@ tu_shader_key_subgroup_size(struct tu_shader_key *key,
                              struct tu_device *dev)
  {
     enum ir3_wavesize_option api_wavesize, real_wavesize;
