@@ -1,0 +1,381 @@
+Subject: [PATCH] tu: Add a live shader tracer
+
+TU_TRACE_FILE names a control file that lists the shaders in use, or leaves out
+draws and dispatches by shader hash, while an application runs. A search over
+the hash range finds the shader behind a wrong picture without a restart.
+TU_TRACE_SHADERS logs which SPIR-V module each compiled shader comes from.
+Without these variables nothing changes.
+
+Debugging aid, not meant for upstream.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 7f9d1e2..531bbae 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9470,6 +9470,14 @@ tu6_emit_empty_vs_params(struct tu_cmd_buffer *cmd)
+    cmd->state.last_vs_params.empty = true;
+ }
+ 
++static bool
++tu_trace_skip_draw(struct tu_cmd_buffer *cmd, uint32_t x, uint32_t y, uint32_t z)
++{
++   const struct tu_program_state *program = cmd->state.program;
++   return tu_trace_skip(false, program->stage_blake3[MESA_SHADER_FRAGMENT],
++                        program->stage_blake3[MESA_SHADER_VERTEX], x, y, z);
++}
++
+ template <chip CHIP>
+ VKAPI_ATTR void VKAPI_CALL
+ tu_CmdDraw(VkCommandBuffer commandBuffer,
+@@ -9481,6 +9489,9 @@ tu_CmdDraw(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, vertexCount, instanceCount, 0))
++      return;
++
+    tu6_emit_vs_params<CHIP>(cmd, NULL, 0, firstVertex, firstInstance);
+ 
+    tu6_draw_common<CHIP>(cmd, cs, false, vertexCount);
+@@ -9506,6 +9517,9 @@ tu_CmdDrawMultiEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, 0, instanceCount, drawCount))
++      return;
++
+    if (!drawCount)
+       return;
+ 
+@@ -9555,6 +9569,9 @@ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, indexCount, instanceCount, 0))
++      return;
++
+    tu6_emit_vs_params<CHIP>(cmd, NULL, 0, vertexOffset, firstInstance);
+ 
+    tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
+@@ -9584,6 +9601,9 @@ tu_CmdDrawMultiIndexedEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, 0, instanceCount, drawCount))
++      return;
++
+    if (!drawCount)
+       return;
+ 
+@@ -9685,6 +9705,9 @@ tu_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, 0, 0, drawCount))
++      return;
++
+    const bool legacy = tu6_indirect_draw_quirk<CHIP>(cmd, true);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+@@ -9744,6 +9767,9 @@ tu_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, buf, _buffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, 0, 0, drawCount))
++      return;
++
+    const bool legacy = tu6_indirect_draw_quirk<CHIP>(cmd, true);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+@@ -9910,6 +9936,9 @@ tu_CmdDrawIndirectCount(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, count_buf, countBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, 0, 0, drawCount))
++      return;
++
+    tu6_indirect_draw_quirk<CHIP>(cmd, false);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+@@ -9966,6 +9995,9 @@ tu_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, count_buf, countBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, 0, 0, drawCount))
++      return;
++
+    tu6_indirect_draw_quirk<CHIP>(cmd, false);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+@@ -10018,6 +10050,9 @@ tu_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
+    VK_FROM_HANDLE(tu_buffer, buf, _counterBuffer);
+    struct tu_cs *cs = &cmd->draw_cs;
+ 
++   if (tu_trace_skip_draw(cmd, 0, instanceCount, 0))
++      return;
++
+    /* All known firmware versions do not wait for WFI's with CP_DRAW_AUTO.
+     * Plus, for the common case where the counter buffer is written by
+     * vkCmdEndTransformFeedback, we need to wait for the CP_WAIT_MEM_WRITES to
+@@ -10372,6 +10407,10 @@ tu_dispatch(struct tu_cmd_buffer *cmd,
+    struct tu_cs *cs = &cmd->cs;
+    struct tu_shader *shader = cmd->state.shaders[MESA_SHADER_COMPUTE];
+ 
++   if (tu_trace_skip(true, shader->variant->blake3_str, NULL, info->blocks[0],
++                     info->blocks[1], info->blocks[2]))
++      return;
++
+    bool emit_instrlen_workaround =
+       shader->variant->instrlen >
+       cmd->device->physical_device->info->props.instr_cache_size;
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index c383d49..746079e 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3761,11 +3761,17 @@ tu_shader_create(struct tu_device *dev,
+       .nir_options = nir_options,
+    };
+ 
++   const mesa_shader_stage trace_stage = nir->info.stage;
++   blake3_hash trace_source;
++   memcpy(trace_source, nir->info.source_blake3, sizeof(trace_source));
++
+    struct ir3_shader *ir3_shader =
+       ir3_shader_from_nir(dev->compiler, nir, &options);
+ 
+    shader->variant =
+       ir3_shader_create_variant(ir3_shader, ir3_key, executable_info);
++   if (shader->variant)
++      tu_trace_shader(trace_stage, trace_source, shader->variant->blake3_str);
+ 
+    if (ir3_exceeds_safe_constlen(shader->variant)) {
+       struct ir3_shader_key safe_constlen_key = *ir3_key;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index ee3dffe..92ef6c6 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -8,8 +8,13 @@
+ #include <errno.h>
+ #include <stdarg.h>
+ 
++#include <mutex>
++#include <string>
++#include <unordered_map>
++
+ #include "util/os_file.h"
+ #include "util/os_file_notify.h"
++#include "util/mesa-blake3.h"
+ #include "util/os_time.h"
+ #include "util/u_math.h"
+ #include "vk_enum_to_str.h"
+@@ -120,9 +125,159 @@ tu_env_notify(
+          path);
+ }
+ 
++/* The file named in TU_TRACE_FILE controls the tracer. One command per line:
++ *
++ *   list               record every draw and dispatch. The record is written to
++ *                      <file>.out when the file changes next.
++ *   cs <lo> <hi>       leave out dispatches whose key is in the range
++ *   gfx <lo> <hi>      leave out draws whose key is in the range
++ *
++ * A key is the first 16 hex digits of the BLAKE3 hash of the compiled compute
++ * or fragment shader. An empty file turns the tracer off.
++ *
++ * TU_TRACE_SHADERS names a file that gets one line per compiled shader: stage,
++ * hash of the SPIR-V module, hash of the compiled shader.
++ */
++struct tu_trace_range {
++   bool compute;
++   uint64_t lo, hi;
++};
++
++struct tu_trace_entry {
++   bool compute;
++   uint32_t order, count, x, y, z;
++   std::string other;
++};
++
++std::atomic<bool> tu_trace_on;
++static os_file_notifier_t tu_trace_notifier;
++static std::mutex tu_trace_mutex;
++static struct {
++   struct tu_trace_range ranges[64];
++   unsigned range_count;
++   bool list;
++   std::unordered_map<uint64_t, struct tu_trace_entry> *seen;
++} tu_trace_config;
++
++static uint64_t
++tu_trace_key(const char *blake3)
++{
++   char str[17] = {};
++   memcpy(str, blake3, 16);
++   return strtoull(str, NULL, 16);
++}
++
++static void
++tu_trace_load(const char *path, bool deleted)
++{
++   char *str = deleted ? NULL : os_read_file(path, NULL);
++   std::lock_guard<std::mutex> lock(tu_trace_mutex);
++
++   if (tu_trace_config.seen && !tu_trace_config.seen->empty()) {
++      std::string out = std::string(path) + ".out";
++      FILE *f = fopen(out.c_str(), "w");
++      if (f) {
++         for (const auto &it : *tu_trace_config.seen) {
++            const struct tu_trace_entry &e = it.second;
++            fprintf(f, "%u %s %016" PRIx64 " %s %u %u %u %u\n", e.order,
++                    e.compute ? "cs" : "gfx", it.first,
++                    e.other.empty() ? "-" : e.other.c_str(), e.count, e.x, e.y,
++                    e.z);
++         }
++         fclose(f);
++      }
++      tu_trace_config.seen->clear();
++   }
++
++   tu_trace_config.range_count = 0;
++   tu_trace_config.list = false;
++
++   char *save = NULL;
++   for (char *line = str ? strtok_r(str, "\n", &save) : NULL; line;
++        line = strtok_r(NULL, "\n", &save)) {
++      char kind[8] = {};
++      uint64_t lo = 0, hi = 0;
++      int n = sscanf(line, "%7s %" SCNx64 " %" SCNx64, kind, &lo, &hi);
++      if (n == 1 && !strcmp(kind, "list")) {
++         tu_trace_config.list = true;
++      } else if (n == 3 && (!strcmp(kind, "cs") || !strcmp(kind, "gfx")) &&
++                 tu_trace_config.range_count <
++                    ARRAY_SIZE(tu_trace_config.ranges)) {
++         tu_trace_config.ranges[tu_trace_config.range_count++] = {
++            !strcmp(kind, "cs"), lo, hi};
++      }
++   }
++   free(str);
++
++   if (tu_trace_config.list && !tu_trace_config.seen) {
++      tu_trace_config.seen =
++         new std::unordered_map<uint64_t, struct tu_trace_entry>();
++   }
++
++   tu_trace_on.store(tu_trace_config.list || tu_trace_config.range_count,
++                     std::memory_order_relaxed);
++}
++
++static void
++tu_trace_notify(
++   void *data, const char *path, bool created, bool deleted, bool dir_deleted)
++{
++   tu_trace_load(path, deleted);
++}
++
++bool
++tu_trace_skip_slow(bool compute, const char *key_str, const char *other,
++                   uint32_t x, uint32_t y, uint32_t z)
++{
++   const uint64_t key = tu_trace_key(key_str);
++   std::lock_guard<std::mutex> lock(tu_trace_mutex);
++
++   if (tu_trace_config.list) {
++      auto it = tu_trace_config.seen->find(key);
++      if (it == tu_trace_config.seen->end()) {
++         uint32_t order = tu_trace_config.seen->size();
++         (*tu_trace_config.seen)[key] = {
++            compute, order, 1, x, y, z,
++            other ? std::string(other, strnlen(other, 16)) : std::string()};
++      } else {
++         it->second.count++;
++      }
++   }
++
++   for (unsigned i = 0; i < tu_trace_config.range_count; i++) {
++      const struct tu_trace_range &r = tu_trace_config.ranges[i];
++      if (r.compute == compute && key >= r.lo && key <= r.hi)
++         return true;
++   }
++
++   return false;
++}
++
++void
++tu_trace_shader(mesa_shader_stage stage, const uint8_t *source_blake3,
++                const char *variant_blake3)
++{
++   static const char *path = os_get_option("TU_TRACE_SHADERS");
++   if (!path)
++      return;
++
++   char source[BLAKE3_HEX_LEN];
++   _mesa_blake3_format(source, source_blake3);
++
++   static std::mutex mutex;
++   std::lock_guard<std::mutex> lock(mutex);
++   FILE *f = fopen(path, "a");
++   if (f) {
++      fprintf(f, "%d %s %.16s\n", (int) stage, source, variant_blake3);
++      fclose(f);
++   }
++}
++
+ static void
+ tu_env_deinit(void)
+ {
++   if (tu_trace_notifier)
++      os_file_notifier_destroy(tu_trace_notifier);
+    if (tu_debug_notifier)
+       os_file_notifier_destroy(tu_debug_notifier);
+ }
+@@ -165,6 +320,16 @@ tu_env_init_once(void)
+       tu_debug_notifier = NULL;
+    }
+ 
++   const char *trace_file = os_get_option("TU_TRACE_FILE");
++   if (trace_file) {
++      const char *error_str = "Unknown error";
++      tu_trace_load(trace_file, false);
++      tu_trace_notifier =
++         os_file_notifier_create(trace_file, tu_trace_notify, NULL, &error_str);
++      if (!tu_trace_notifier)
++         mesa_logw("Failed to watch TU_TRACE_FILE (%s): %s", trace_file, error_str);
++   }
++
+    atexit(tu_env_deinit);
+ }
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 77585b4..551a5f3 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -95,6 +95,29 @@ tu_env_init(void);
+ const char *
+ tu_env_debug_as_string(void);
+ 
++/* Live shader tracer: finds the draw or dispatch behind a wrong picture while
++ * the application keeps running. See tu_trace_config in tu_util.cc.
++ */
++extern std::atomic<bool> tu_trace_on;
++
++bool
++tu_trace_skip_slow(bool compute, const char *key, const char *other,
++                   uint32_t x, uint32_t y, uint32_t z);
++
++/* Records the draw or dispatch. Returns whether it has to be left out. */
++static inline bool
++tu_trace_skip(bool compute, const char *key, const char *other,
++              uint32_t x, uint32_t y, uint32_t z)
++{
++   return unlikely(tu_trace_on.load(std::memory_order_relaxed)) &&
++          tu_trace_skip_slow(compute, key, other, x, y, z);
++}
++
++/* Logs which SPIR-V module a compiled shader comes from. */
++void
++tu_trace_shader(mesa_shader_stage stage, const uint8_t *source_blake3,
++                const char *variant_blake3);
++
+ /* Whenever we generate an error, pass it through this function. Useful for
+  * debugging, where we can break on it. Only call at error site, not when
+  * propagating errors. Might be useful to plug in a stack trace here.
