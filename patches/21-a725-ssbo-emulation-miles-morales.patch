@@ -1,10 +1,10 @@
 From: Vauzi-17
 Subject: [PATCH] tu: enable SSBO emulation for Spider-Man: Miles Morales
 
-Turnip exposes 128 MiB for one storage buffer on A7XX gen1, and vkd3d-proton
-cuts larger views to that size, so anything past the end reads as zero. In
-the parts of the city that turn black, every cell of the light grid the game
-reads through such a buffer is zero, while the cell numbers are valid.
+Turnip exposes 128 MiB for one storage buffer on A7XX gen1. The descriptor
+holds 2^27 elements of 16 bits, so a larger view reads as zero past 256 MiB.
+In the parts of the city that turn black, every cell of the light grid the
+game reads through such a buffer is zero, while the cell numbers are valid.
 
 ---
 --- a/src/freedreno/vulkan/00-turnip-defaults.conf
