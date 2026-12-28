@@ -1,0 +1,22 @@
+From: Vauzi-17
+Subject: [PATCH] tu: enable SSBO emulation for Spider-Man: Miles Morales
+
+Turnip exposes 128 MiB for one storage buffer on A7XX gen1, and vkd3d-proton
+cuts larger views to that size, so anything past the end reads as zero. In
+the parts of the city that turn black, every cell of the light grid the game
+reads through such a buffer is zero, while the cell numbers are valid.
+
+---
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -130,6 +130,10 @@
+             <option name="tu_enable_texel_buffer_emulation" value="true" />
+             <!-- From brief testing doesn't require tu_enable_ssbo_emulation -->
+         </application>
++        <application name="Marvel's Spider-Man: Miles Morales" application_name_match="MilesMorales.exe">
++            <!-- Shaded surfaces lose all ambient light and turn black without tu_enable_ssbo_emulation -->
++            <option name="tu_enable_ssbo_emulation" value="true" />
++        </application>
+         <application name="Ratchet and Clank: Rift Apart" application_name_match="RiftApart.exe">
+             <!-- Many static object disappear without tu_enable_texel_buffer_emulation -->
+             <option name="tu_enable_texel_buffer_emulation" value="true" />
