@@ -1,0 +1,86 @@
+Subject: [PATCH] tu: Wait for ME before draws on a7xx gen1
+
+On A725 some direct draws use wrong state unless CP_WAIT_FOR_ME comes before
+them: geometry stretches over the screen, or is missing, for a single frame.
+Seen in Marvel's Spider-Man: Miles Morales through vkd3d-proton, 11 to 34
+frames in 6 seconds, none with this change. Waiting before indirect draws only
+does not help. The root cause in the hardware or firmware is not known.
+
+TU_DEBUG=nodrawwfm turns the wait off, also at runtime through TU_DEBUG_FILE.
+---
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 6c1e8f3..a63260d 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -594,6 +594,11 @@ struct fd_dev_info {
+        */
+       bool non_fs_descriptor_prefetch_quirk;
+ 
++      /* Without CP_WAIT_FOR_ME before draws some draws use wrong state, seen
++       * on A725 as geometry stretched over the screen for a single frame.
++       */
++      bool draw_wait_for_me_quirk;
++
+       /* On a7xx gen1 alias.tex gives wrong results when the alias registers
+        * are GPRs that the shader also uses, as happens when an alias group
+        * reuses the GPRs of some of its sources. The blob only uses r40+ for
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 3631d93..73cf319 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -839,6 +839,7 @@ a7xx_gen1 = GPUProps(
+         enable_tp_ubwc_flag_hint = True,
+         reading_shading_rate_requires_smask_quirk = True,
+         non_fs_descriptor_prefetch_quirk = True,
++        draw_wait_for_me_quirk = True,
+         alias_tex_no_gpr_reuse_quirk = True,
+         QCTDD07073560 = True,
+         QCTDD07824087 = True,
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index febf0fa..7f9d1e2 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8894,6 +8894,10 @@ tu6_draw_common(struct tu_cmd_buffer *cmd,
+    if (cmd->state.dirty & TU_CMD_DIRTY_FS)
+       tu_flush_dynamic_input_attachments<CHIP>(cmd);
+ 
++   if (cmd->device->physical_device->info->props.draw_wait_for_me_quirk &&
++       !TU_DEBUG(NODRAWWFM))
++      cmd->state.renderpass_cache.flush_bits |= TU_CMD_FLAG_WAIT_FOR_ME;
++
+    tu_emit_cache_flush_renderpass<CHIP>(cmd);
+ 
+   if (BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index aa11946..ee3dffe 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "nodrawwfm", TU_DEBUG_NODRAWWFM },
+    { NULL, 0 }
+ };
+ 
+@@ -73,7 +74,7 @@ const uint64_t tu_runtime_debug_flags =
+    TU_DEBUG_RAST_ORDER | TU_DEBUG_UNALIGNED_STORE |
+    TU_DEBUG_LOG_SKIP_GMEM_OPS | TU_DEBUG_3D_LOAD | TU_DEBUG_FDM |
+    TU_DEBUG_NO_CONCURRENT_RESOLVES | TU_DEBUG_NO_CONCURRENT_UNRESOLVES |
+-   TU_DEBUG_NO_BIN_MERGING;
++   TU_DEBUG_NO_BIN_MERGING | TU_DEBUG_NODRAWWFM;
+ 
+ os_file_notifier_t tu_debug_notifier;
+ struct tu_env tu_env;
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index c212db4..77585b4 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,7 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_NODRAWWFM                = BITFIELD64_BIT(48),
+ };
+ 
+ struct tu_env {

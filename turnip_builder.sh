@@ -73,8 +73,8 @@ sdkver="34"
 platform_sdkver="37"
 
 # meta.json fields
-DRIVER_NAME="${DRIVER_NAME:-A725 test}"
-DRIVER_DESCRIPTION="${DRIVER_DESCRIPTION:-Turnip driver for Adreno 725, barrier test build}"
+DRIVER_NAME="${DRIVER_NAME:-A725}"
+DRIVER_DESCRIPTION="${DRIVER_DESCRIPTION:-Turnip driver for Adreno 725}"
 DRIVER_AUTHOR="${DRIVER_AUTHOR:-vauzi}"
 ZIP_PREFIX="${ZIP_PREFIX:-Turnip-A725}"
 
