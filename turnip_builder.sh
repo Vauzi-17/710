@@ -70,7 +70,7 @@ GLIBC_ROOTFS_LIBS="${GLIBC_ROOTFS_LIBS-libz.so.1 libdrm.so.2 libxcb.so.1 libX11-
 
 # The API level the NDK compiler targets, and the one Mesa is configured for.
 sdkver="34"
-platform_sdkver="36"
+platform_sdkver="37"
 
 # meta.json fields
 DRIVER_NAME="${DRIVER_NAME:-A725 test}"
