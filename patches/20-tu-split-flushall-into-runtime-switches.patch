@@ -1,5 +1,5 @@
 diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
-index febf0fa..7ed59f0 100644
+index febf0fa..22952ff 100644
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
 @@ -431,6 +431,31 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
@@ -34,11 +34,55 @@ index febf0fa..7ed59f0 100644
     /* Experiments show that invalidating CCU while it still has data in it
      * doesn't work, so make sure to always flush before invalidating in case
      * any data remains that hasn't yet been made available through a barrier.
+@@ -9684,8 +9709,11 @@ tu_CmdDrawIndirect(VkCommandBuffer commandBuffer,
+    const bool legacy = tu6_indirect_draw_quirk<CHIP>(cmd, true);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+-   if (cmd->device->physical_device->info->props.indirect_draw_wfm_quirk)
++   if (cmd->device->physical_device->info->props.indirect_draw_wfm_quirk ||
++       TU_DEBUG(FX_QUIRK))
+       draw_wfm(cmd);
++   if (TU_DEBUG(FX_IND))
++      cmd->state.renderpass_cache.flush_bits |= TU_CMD_FLAG_WAIT_FOR_ME;
+ 
+    tu6_draw_common<CHIP>(cmd, cs, false, 0);
+ 
+@@ -9743,8 +9771,11 @@ tu_CmdDrawIndexedIndirect(VkCommandBuffer commandBuffer,
+    const bool legacy = tu6_indirect_draw_quirk<CHIP>(cmd, true);
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+-   if (cmd->device->physical_device->info->props.indirect_draw_wfm_quirk)
++   if (cmd->device->physical_device->info->props.indirect_draw_wfm_quirk ||
++       TU_DEBUG(FX_QUIRK))
+       draw_wfm(cmd);
++   if (TU_DEBUG(FX_IND))
++      cmd->state.renderpass_cache.flush_bits |= TU_CMD_FLAG_WAIT_FOR_ME;
+ 
+    tu6_draw_common<CHIP>(cmd, cs, true, 0);
+ 
+@@ -9915,6 +9946,8 @@ tu_CmdDrawIndirectCount(VkCommandBuffer commandBuffer,
+     * the draw parameters, but after reading the indirect count :(.
+     */
+    draw_wfm(cmd);
++   if (TU_DEBUG(FX_CNT))
++      cmd->state.renderpass_cache.flush_bits |= TU_CMD_FLAG_WAIT_FOR_ME;
+ 
+    tu6_draw_common<CHIP>(cmd, cs, false, 0);
+ 
+@@ -9966,6 +9999,8 @@ tu_CmdDrawIndexedIndirectCount(VkCommandBuffer commandBuffer,
+    tu6_emit_empty_vs_params<CHIP>(cmd);
+ 
+    draw_wfm(cmd);
++   if (TU_DEBUG(FX_CNT))
++      cmd->state.renderpass_cache.flush_bits |= TU_CMD_FLAG_WAIT_FOR_ME;
+ 
+    tu6_draw_common<CHIP>(cmd, cs, true, 0);
+ 
 diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
-index aa11946..bd5e1de 100644
+index aa11946..4fef8e7 100644
 --- a/src/freedreno/vulkan/tu_util.cc
 +++ b/src/freedreno/vulkan/tu_util.cc
-@@ -57,6 +57,16 @@ static const struct debug_control tu_debug_options[] = {
+@@ -57,6 +57,19 @@ static const struct debug_control tu_debug_options[] = {
     { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
     { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
     { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
@@ -52,10 +96,13 @@ index aa11946..bd5e1de 100644
 +   { "fx_desc", TU_DEBUG_FX_DESC },
 +   { "fx_only_rp", TU_DEBUG_FX_ONLY_RP },
 +   { "fx_only_norp", TU_DEBUG_FX_ONLY_NORP },
++   { "fx_quirk", TU_DEBUG_FX_QUIRK },
++   { "fx_ind", TU_DEBUG_FX_IND },
++   { "fx_cnt", TU_DEBUG_FX_CNT },
     { NULL, 0 }
  };
  
-@@ -73,7 +83,11 @@ const uint64_t tu_runtime_debug_flags =
+@@ -73,7 +86,12 @@ const uint64_t tu_runtime_debug_flags =
     TU_DEBUG_RAST_ORDER | TU_DEBUG_UNALIGNED_STORE |
     TU_DEBUG_LOG_SKIP_GMEM_OPS | TU_DEBUG_3D_LOAD | TU_DEBUG_FDM |
     TU_DEBUG_NO_CONCURRENT_RESOLVES | TU_DEBUG_NO_CONCURRENT_UNRESOLVES |
@@ -64,15 +111,16 @@ index aa11946..bd5e1de 100644
 +   TU_DEBUG_FX_WFI | TU_DEBUG_FX_WMW | TU_DEBUG_FX_WFM |
 +   TU_DEBUG_FX_CCLEAN | TU_DEBUG_FX_CINV | TU_DEBUG_FX_CCHE |
 +   TU_DEBUG_FX_CCU | TU_DEBUG_FX_DESC | TU_DEBUG_FX_ONLY_RP |
-+   TU_DEBUG_FX_ONLY_NORP;
++   TU_DEBUG_FX_ONLY_NORP | TU_DEBUG_FX_QUIRK | TU_DEBUG_FX_IND |
++   TU_DEBUG_FX_CNT;
  
  os_file_notifier_t tu_debug_notifier;
  struct tu_env tu_env;
 diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
-index c212db4..78bba46 100644
+index c212db4..2c076bd 100644
 --- a/src/freedreno/vulkan/tu_util.h
 +++ b/src/freedreno/vulkan/tu_util.h
-@@ -75,6 +75,16 @@ enum tu_debug_flags : uint64_t
+@@ -75,6 +75,19 @@ enum tu_debug_flags : uint64_t
     TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
     TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
     TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
@@ -86,6 +134,9 @@ index c212db4..78bba46 100644
 +   TU_DEBUG_FX_DESC                  = BITFIELD64_BIT(55),
 +   TU_DEBUG_FX_ONLY_RP               = BITFIELD64_BIT(56),
 +   TU_DEBUG_FX_ONLY_NORP             = BITFIELD64_BIT(57),
++   TU_DEBUG_FX_QUIRK                 = BITFIELD64_BIT(58),
++   TU_DEBUG_FX_IND                   = BITFIELD64_BIT(59),
++   TU_DEBUG_FX_CNT                   = BITFIELD64_BIT(60),
  };
  
  struct tu_env {
