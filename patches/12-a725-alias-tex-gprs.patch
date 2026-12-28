@@ -1,0 +1,68 @@
+From 1d1f4c6d4085dc2d2c8da2475a7ebe2799ced8dd Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Tue, 15 Dec 2026 23:35:43 +0100
+Subject: [PATCH] ir3: Don't reuse GPRs for alias.tex groups on a7xx gen1
+
+On a7xx gen1 alias.tex gives wrong results when the alias registers
+are GPRs that the shader also uses, as happens when an alias group
+reuses the GPRs of some of its sources. The blob only uses r40+ for
+alias registers there.
+
+Fixes "Dirt Rally 2" and many other games.
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+---
+ src/freedreno/common/freedreno_dev_info.h | 7 +++++++
+ src/freedreno/common/freedreno_devices.py | 1 +
+ src/freedreno/ir3/ir3_alias.c             | 5 +++++
+ 3 files changed, 13 insertions(+)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 864e5de..6c1e8f3 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -594,6 +594,13 @@ struct fd_dev_info {
+        */
+       bool non_fs_descriptor_prefetch_quirk;
+ 
++      /* On a7xx gen1 alias.tex gives wrong results when the alias registers
++       * are GPRs that the shader also uses, as happens when an alias group
++       * reuses the GPRs of some of its sources. The blob only uses r40+ for
++       * alias registers there.
++       */
++      bool alias_tex_no_gpr_reuse_quirk;
++
+       /* Whether SUBPASS_FENCE can be used as a lighter-weight GMEM-only
+        * UCHE invalidate and slice-local wait for by-region barriers.
+        */
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index a0ab175..3631d93 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -839,6 +839,7 @@ a7xx_gen1 = GPUProps(
+         enable_tp_ubwc_flag_hint = True,
+         reading_shading_rate_requires_smask_quirk = True,
+         non_fs_descriptor_prefetch_quirk = True,
++        alias_tex_no_gpr_reuse_quirk = True,
+         QCTDD07073560 = True,
+         QCTDD07824087 = True,
+         QCTDD08049535 = True,
+diff --git a/src/freedreno/ir3/ir3_alias.c b/src/freedreno/ir3/ir3_alias.c
+index 6517722..05df7be 100644
+--- a/src/freedreno/ir3/ir3_alias.c
++++ b/src/freedreno/ir3/ir3_alias.c
+@@ -395,8 +395,13 @@ alloc_alias(struct alias_table_state *state, struct ir3_instruction *instr,
+     */
+    unsigned best_reg = INVALID_REG;
+    unsigned best_num_reused = 0;
++   bool can_reuse =
++      !instr->block->shader->compiler->info->props.alias_tex_no_gpr_reuse_quirk;
+ 
+    foreach_src_in_alias_group_n (alias, alias_n, instr, first_src_n) {
++      if (!can_reuse)
++         break;
++
+       if (used_regs[alias_n] == INVALID_REG) {
+          /* No (free) GPR is used by this alias. */
+          continue;

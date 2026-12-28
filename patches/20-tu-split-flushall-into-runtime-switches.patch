@@ -1,0 +1,91 @@
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index febf0fa..7ed59f0 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -431,6 +431,31 @@ tu6_emit_flushes(struct tu_cmd_buffer *cmd_buffer,
+                  TU_CMD_FLAG_WAIT_FOR_IDLE |
+                  TU_CMD_FLAG_WAIT_FOR_ME;
+ 
++   /* Single parts of flushall/syncdraw, to find the barrier that is missing.
++    * fx_only_rp and fx_only_norp limit them to one side of render passes.
++    */
++   const bool in_rp = cache == &cmd_buffer->state.renderpass_cache;
++   if (!(in_rp ? TU_DEBUG(FX_ONLY_NORP) : TU_DEBUG(FX_ONLY_RP))) {
++      if (TU_DEBUG(FX_WFI))
++         flushes |= TU_CMD_FLAG_WAIT_FOR_IDLE;
++      if (TU_DEBUG(FX_WMW))
++         flushes |= TU_CMD_FLAG_WAIT_MEM_WRITES;
++      if (TU_DEBUG(FX_WFM))
++         flushes |= TU_CMD_FLAG_WAIT_FOR_ME;
++      if (TU_DEBUG(FX_CCLEAN))
++         flushes |= TU_CMD_FLAG_CACHE_CLEAN;
++      if (TU_DEBUG(FX_CINV))
++         flushes |= TU_CMD_FLAG_CACHE_INVALIDATE;
++      if (TU_DEBUG(FX_CCHE))
++         flushes |= TU_CMD_FLAG_CCHE_INVALIDATE;
++      if (TU_DEBUG(FX_CCU))
++         flushes |= TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CCU_CLEAN_DEPTH |
++                    TU_CMD_FLAG_CCU_INVALIDATE_COLOR |
++                    TU_CMD_FLAG_CCU_INVALIDATE_DEPTH;
++      if (TU_DEBUG(FX_DESC))
++         flushes |= TU_CMD_FLAG_BINDLESS_DESCRIPTOR_INVALIDATE;
++   }
++
+    /* Experiments show that invalidating CCU while it still has data in it
+     * doesn't work, so make sure to always flush before invalidating in case
+     * any data remains that hasn't yet been made available through a barrier.
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index aa11946..bd5e1de 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,16 @@ static const struct debug_control tu_debug_options[] = {
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "fx_wfi", TU_DEBUG_FX_WFI },
++   { "fx_wmw", TU_DEBUG_FX_WMW },
++   { "fx_wfm", TU_DEBUG_FX_WFM },
++   { "fx_cclean", TU_DEBUG_FX_CCLEAN },
++   { "fx_cinv", TU_DEBUG_FX_CINV },
++   { "fx_cche", TU_DEBUG_FX_CCHE },
++   { "fx_ccu", TU_DEBUG_FX_CCU },
++   { "fx_desc", TU_DEBUG_FX_DESC },
++   { "fx_only_rp", TU_DEBUG_FX_ONLY_RP },
++   { "fx_only_norp", TU_DEBUG_FX_ONLY_NORP },
+    { NULL, 0 }
+ };
+ 
+@@ -73,7 +83,11 @@ const uint64_t tu_runtime_debug_flags =
+    TU_DEBUG_RAST_ORDER | TU_DEBUG_UNALIGNED_STORE |
+    TU_DEBUG_LOG_SKIP_GMEM_OPS | TU_DEBUG_3D_LOAD | TU_DEBUG_FDM |
+    TU_DEBUG_NO_CONCURRENT_RESOLVES | TU_DEBUG_NO_CONCURRENT_UNRESOLVES |
+-   TU_DEBUG_NO_BIN_MERGING;
++   TU_DEBUG_NO_BIN_MERGING |
++   TU_DEBUG_FX_WFI | TU_DEBUG_FX_WMW | TU_DEBUG_FX_WFM |
++   TU_DEBUG_FX_CCLEAN | TU_DEBUG_FX_CINV | TU_DEBUG_FX_CCHE |
++   TU_DEBUG_FX_CCU | TU_DEBUG_FX_DESC | TU_DEBUG_FX_ONLY_RP |
++   TU_DEBUG_FX_ONLY_NORP;
+ 
+ os_file_notifier_t tu_debug_notifier;
+ struct tu_env tu_env;
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index c212db4..78bba46 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,16 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_FX_WFI                   = BITFIELD64_BIT(48),
++   TU_DEBUG_FX_WMW                   = BITFIELD64_BIT(49),
++   TU_DEBUG_FX_WFM                   = BITFIELD64_BIT(50),
++   TU_DEBUG_FX_CCLEAN                = BITFIELD64_BIT(51),
++   TU_DEBUG_FX_CINV                  = BITFIELD64_BIT(52),
++   TU_DEBUG_FX_CCHE                  = BITFIELD64_BIT(53),
++   TU_DEBUG_FX_CCU                   = BITFIELD64_BIT(54),
++   TU_DEBUG_FX_DESC                  = BITFIELD64_BIT(55),
++   TU_DEBUG_FX_ONLY_RP               = BITFIELD64_BIT(56),
++   TU_DEBUG_FX_ONLY_NORP             = BITFIELD64_BIT(57),
+ };
+ 
+ struct tu_env {

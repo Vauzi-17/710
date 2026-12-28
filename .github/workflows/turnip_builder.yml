@@ -20,7 +20,7 @@ on:
         description: 'Mesa branch, tag or commit'
         required: false
         type: string
-        default: 'main'
+        default: '6bdce2d3e53f35b3bed209688bffe83c0757b272'
       variants:
         description: '"all" = standard build + every patches/variants/* folder, or e.g. "base" / "base lf"'
         required: false
@@ -35,7 +35,7 @@ on:
         description: 'Publish a GitHub release (off = build and upload artifacts only)'
         required: false
         type: boolean
-        default: true
+        default: false
       draft:
         description: 'Create the release as a draft'
         required: false
@@ -77,7 +77,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         INPUT_VERSION: ${{ inputs.version }}
-        MESA_REF: ${{ inputs.mesa_ref || 'main' }}
+        MESA_REF: ${{ inputs.mesa_ref || '6bdce2d3e53f35b3bed209688bffe83c0757b272' }}
         # Scheduled runs have no inputs: release the Android build only.
         DO_RELEASE: ${{ github.event_name == 'schedule' || inputs.release }}
         GLIBC: ${{ github.event_name != 'schedule' && inputs.glibc }}
@@ -325,7 +325,7 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ env.BUILD_VERSION }}
-        name: Turnip Adreno 710,720,722 v${{ env.BUILD_VERSION }}
+        name: Turnip Adreno 725 v${{ env.BUILD_VERSION }}
         body_path: RELEASE_NOTES.md
         draft: ${{ inputs.draft || false }}
         files: release/*

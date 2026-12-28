@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Turnip builder for Adreno 710 / 720 / 722.
+# Turnip builder for Adreno 725.
 #
 # Builds the Freedreno Vulkan driver (Turnip) from upstream Mesa and applies
 # the optional patches in patches/. Two targets:
@@ -16,7 +16,7 @@
 #   BUILD_VERSION     Release version, e.g. 3.9 (used in zip name and meta.json)
 #   BUILD_TARGET      android (default) or glibc
 #   MESA_REPO         Mesa git repository   (default: upstream GitLab)
-#   MESA_REF          Branch, tag or commit (default: main)
+#   MESA_REF          Branch, tag or commit (default: the commit this branch is tested on)
 #   BUILD_VARIANTS    Which builds to make: "all" (default), or a space
 #                     separated list such as "base" or "base lf"
 #   PATCH_DIR         Patch folder          (default: ./patches)
@@ -53,7 +53,7 @@ srcdir="$workdir/mesa"
 
 BUILD_VERSION="${BUILD_VERSION:-}"
 MESA_REPO="${MESA_REPO:-https://gitlab.freedesktop.org/mesa/mesa}"
-MESA_REF="${MESA_REF:-main}"
+MESA_REF="${MESA_REF:-6bdce2d3e53f35b3bed209688bffe83c0757b272}"
 BUILD_VARIANTS="${BUILD_VARIANTS:-all}"
 PATCH_DIR="${PATCH_DIR:-$rootdir/patches}"
 OUT_DIR="${OUT_DIR:-$rootdir/out}"
@@ -73,10 +73,10 @@ sdkver="34"
 platform_sdkver="36"
 
 # meta.json fields
-DRIVER_NAME="${DRIVER_NAME:-710 720 & 722}"
-DRIVER_DESCRIPTION="${DRIVER_DESCRIPTION:-Turnip driver for Adreno 710/720/722}"
+DRIVER_NAME="${DRIVER_NAME:-A725 test}"
+DRIVER_DESCRIPTION="${DRIVER_DESCRIPTION:-Turnip driver for Adreno 725, barrier test build}"
 DRIVER_AUTHOR="${DRIVER_AUTHOR:-vauzi}"
-ZIP_PREFIX="${ZIP_PREFIX:-Turnip-710-720-722}"
+ZIP_PREFIX="${ZIP_PREFIX:-Turnip-A725}"
 
 info(){ echo -e "${green}$*${nocolor}"; }
 warn(){
@@ -97,7 +97,7 @@ run_all(){
 	*) die "BUILD_TARGET must be android or glibc, not '$BUILD_TARGET'" ;;
 	esac
 
-	info "====== Turnip 710/720/722 v$BUILD_VERSION ($BUILD_TARGET) ======"
+	info "====== Turnip A725 v$BUILD_VERSION ($BUILD_TARGET) ======"
 	check_deps
 	mkdir -p "$workdir"
 	rm -rf "$OUT_DIR"

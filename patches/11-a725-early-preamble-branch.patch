@@ -1,0 +1,112 @@
+From 506da7bafb54c167ec7297f552da261f05e1d84c Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Thu, 29 Oct 2026 15:26:44 +0100
+Subject: [PATCH] ir3: Implement QCTDD07073560 quirk on a7xx gen1
+
+VS + early preamble + control flow in early preamble caused rendering
+corruptions when several draws with same pipeline ran back to back.
+A WFI between the draws, or removing control flow from the preamble
+fixed the issue. Proprietary driver doesn't control flow in early preamble.
+
+Disable early preamble when the preamble has conditional branches.
+
+Fixes at least "The Witcher 3" rendering.
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+---
+ src/freedreno/common/freedreno_dev_info.h  |  4 ++++
+ src/freedreno/common/freedreno_dev_info.py |  1 +
+ src/freedreno/common/freedreno_devices.py  |  1 +
+ src/freedreno/ir3/ir3_legalize.c           | 25 ++++++++++++++++++++++
+ 4 files changed, 31 insertions(+)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index fc7f2d0..864e5de 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -625,6 +625,10 @@ struct fd_dev_info {
+        * of dst_type
+        */
+       bool QCTDD06363318_movs_half : 1;
++      /* Control flow in the early preamble may cause corruptions, e.g. with
++       * several back to back draws using the same VS.
++       */
++      bool QCTDD07073560_no_ep_branch : 1;
+       /* alias.tex gives wrong results when a tex instruction has a half and
+        * a full alias register with the same number, e.g. hr40.x and r40.x.
+        */
+diff --git a/src/freedreno/common/freedreno_dev_info.py b/src/freedreno/common/freedreno_dev_info.py
+index 91d0585..8d1c9d3 100644
+--- a/src/freedreno/common/freedreno_dev_info.py
++++ b/src/freedreno/common/freedreno_dev_info.py
+@@ -45,6 +45,7 @@ quirk_names = {
+     "QCTDD04741152": "prede_jp_sync",
+     "QCTDD05884411": "stencil_toggle",
+     "QCTDD06363318": "movs_half",
++    "QCTDD07073560": "no_ep_branch",
+     "QCTDD07824087": "alias_fp_hp",
+     "QCTDD08049535": "numnonposvar_alignment",
+     "QCTDD08407086": "cs_lock_unlock",
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 1559e92..a0ab175 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -839,6 +839,7 @@ a7xx_gen1 = GPUProps(
+         enable_tp_ubwc_flag_hint = True,
+         reading_shading_rate_requires_smask_quirk = True,
+         non_fs_descriptor_prefetch_quirk = True,
++        QCTDD07073560 = True,
+         QCTDD07824087 = True,
+         QCTDD08049535 = True,
+         QCTDD08407086 = True,
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+index 8abf997..d71c5b1 100644
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -2554,6 +2554,7 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+    bool gpr_in_preamble = false;
+    bool pred_in_preamble = false;
+    bool relative_in_preamble = false;
++   bool branch_in_preamble = false;
+    bool in_preamble = start_block != ir3_start_block(ir);
+    bool has_preamble = start_block != ir3_start_block(ir);
+ 
+@@ -2600,6 +2601,26 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+              !(instr->dsts[0]->flags & IR3_REG_UNIFORM)) {
+             pred_in_preamble = true;
+          }
++
++         /* Only conditional branches indicate control flow in the preamble.
++          * The preamble itself always has an unconditional jump at the end of
++          * its empty else block, it's removed later by opt_jump.
++          */
++         if (in_preamble) {
++            switch (instr->opc) {
++            case OPC_BR:
++            case OPC_BRAO:
++            case OPC_BRAA:
++            case OPC_BRAC:
++            case OPC_BANY:
++            case OPC_BALL:
++            case OPC_BRAX:
++               branch_in_preamble = true;
++               break;
++            default:
++               break;
++            }
++         }
+       }
+    }
+ 
+@@ -2608,6 +2629,10 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+       ir->compiler->info->props.has_early_preamble &&
+       !(ir3_shader_debug & IR3_DBG_NOEARLYPREAMBLE);
+ 
++   if (branch_in_preamble && so->early_preamble &&
++       IR3_QUIRK(ir->compiler, QCTDD07073560_no_ep_branch))
++      so->early_preamble = false;
++
+    if (relative_in_preamble && so->early_preamble &&
+        IR3_QUIRK(ctx->compiler, QCTDD10789828_no_a0_ep))
+       so->early_preamble = false;

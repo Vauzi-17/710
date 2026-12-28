@@ -1,0 +1,66 @@
+From 9c707da58a2f7e796ccaae7db6346fd603ecbf5e Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Thu, 29 Oct 2026 13:50:10 +0100
+Subject: [PATCH] ir3: Don't prefetch descriptors outside of FS on a7xx gen1
+
+On A725 a dummy prefetch sam.s2en in a vertex shader preamble may cause
+intermittent GPU faults. Dropping only the non-FS sam prefetches fixes it,
+but the blob doesn't emit any descriptor prefetches (sam, resinfo, ldc)
+in VS or CS preambles on A725, so don't prefetch descriptors outside of FS
+at all.
+
+Fixes hang in "God Of War".
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+---
+ src/freedreno/common/freedreno_dev_info.h | 6 ++++++
+ src/freedreno/common/freedreno_devices.py | 1 +
+ src/freedreno/ir3/ir3_nir.c               | 2 ++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 56c57651064a..f1fc947c3947 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -579,6 +579,12 @@ struct fd_dev_info {
+        */
+       bool has_fsr_attachment_tile_mode;
+ 
++      /* On a7xx gen1 a dummy prefetch sam in a non-fragment shader preamble
++       * may cause GPU faults. The blob doesn't emit any descriptor prefetches
++       * outside of FS.
++       */
++      bool non_fs_descriptor_prefetch_quirk;
++
+       /* Whether SUBPASS_FENCE can be used as a lighter-weight GMEM-only
+        * UCHE invalidate and slice-local wait for by-region barriers.
+        */
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index ae47e85f5fe2..bc9eadf58089 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -833,6 +833,7 @@ a7xx_gen1 = GPUProps(
+         max_desc_prefetches_binning_vs = 16,
+         enable_tp_ubwc_flag_hint = True,
+         reading_shading_rate_requires_smask_quirk = True,
++        non_fs_descriptor_prefetch_quirk = True,
+         QCTDD07824087 = True,
+         QCTDD08049535 = True,
+         QCTDD08407086 = True,
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index 163e4460d225..dd7d11490103 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1724,6 +1724,8 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
+    progress |= OPT(s, ir3_nir_lower_ubo_loads, so);
+ 
+    if (so->compiler->gen >= 7 &&
++       (s->info.stage == MESA_SHADER_FRAGMENT ||
++        !so->compiler->info->props.non_fs_descriptor_prefetch_quirk) &&
+        !(ir3_shader_debug & (IR3_DBG_NOPREAMBLE | IR3_DBG_NODESCPREFETCH)))
+       progress |= OPT(s, ir3_nir_opt_prefetch_descriptors, so);
+ 
+-- 
+GitLab
+
