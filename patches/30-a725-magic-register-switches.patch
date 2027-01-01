@@ -1,0 +1,135 @@
+Subject: [PATCH] tu: Add switches for the A725 magic registers
+
+A725 uses the magic registers of A730. A capture on an A725 shows that
+Qualcomm's driver programs eight of them differently. Each switch selects the
+captured value for one register. All of them are off by default.
+
+  TU_DEBUG        register              value       Qualcomm versions
+  a725_tpl1       TPL1_DBG_ECO_CNTL1    0x700       615, 863, 891
+  a725_hint       TP_UBWC_FLAG_HINT     off         615, 863, 891
+  a725_hlsq       SP_HLSQ_DBG_ECO_CNTL  0           615, 863, 891
+  a725_ccu        RB_CCU_DBG_ECO_CNTL   0x480000    615, 863, 891
+  a725_chicken    SP_CHICKEN_BITS       bit 6 set   615, 863, 891
+  a725_spdbg      SP_DBG_ECO_CNTL       0x11000000  863, 891
+  a725_chicken1   SP_CHICKEN_BITS_1     0x1402400   863, 891
+  a725_uche       UCHE_UNKNOWN_0E12     0x43200000  863, 891
+  a725_ways       UCHE_CACHE_WAYS       0x800000    863, 891
+
+a725_hint and a725_ways only work at startup. The others can also change while
+an app runs, through TU_DEBUG_FILE.
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index a9cc0dc..f227efa 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -2334,6 +2334,45 @@ tu_disable_draw_states(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+    cmd->state.dirty |= TU_CMD_DIRTY_DRAW_STATE;
+ }
+ 
++/* A725 shares its magic registers with A730, but Qualcomm's driver programs
++ * some of them differently on A725. Each value below was captured on an A725
++ * and can be turned on by itself, to find out what it is good for.
++ */
++static uint32_t
++tu_a725_magic_reg(const struct tu_physical_device *phys_dev,
++                  uint32_t reg, uint32_t value)
++{
++   if ((uint32_t) phys_dev->dev_id.chip_id != 0x07030002)
++      return value;
++
++   switch (reg) {
++   /* The same in versions 615, 863 and 891 of Qualcomm's driver. */
++   case REG_A6XX_TPL1_DBG_ECO_CNTL1:
++      if (TU_DEBUG(A725_TPL1))
++         value = (value & A6XX_TPL1_DBG_ECO_CNTL1_TP_UBWC_FLAG_HINT) | 0x700;
++      if (TU_DEBUG(A725_HINT))
++         value &= ~A6XX_TPL1_DBG_ECO_CNTL1_TP_UBWC_FLAG_HINT;
++      return value;
++   case SP_HLSQ_DBG_ECO_CNTL(A7XX).reg:
++      return TU_DEBUG(A725_HLSQ) ? 0 : value;
++   case RB_CCU_DBG_ECO_CNTL(A7XX).reg:
++      return TU_DEBUG(A725_CCU) ? 0x00480000 : value;
++   case REG_A6XX_SP_CHICKEN_BITS:
++      return TU_DEBUG(A725_CHICKEN) ? (value | 0x40) : value;
++   /* Only in versions 863 and 891. */
++   case REG_A6XX_SP_DBG_ECO_CNTL:
++      return TU_DEBUG(A725_SPDBG) ? 0x11000000 : value;
++   case SP_CHICKEN_BITS_1(A7XX).reg:
++      return TU_DEBUG(A725_CHICKEN1) ? 0x01402400 : value;
++   case UCHE_UNKNOWN_0E12(A7XX).reg:
++      return TU_DEBUG(A725_UCHE) ? 0x43200000 : value;
++   case UCHE_CACHE_WAYS(A7XX).reg:
++      return TU_DEBUG(A725_WAYS) ? 0x00800000 : value;
++   default:
++      return value;
++   }
++}
++
+ template <chip CHIP>
+ static void
+ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+@@ -2396,6 +2435,7 @@ tu6_init_static_regs(struct tu_device *dev, struct tu_cs *cs)
+             break;
+       }
+ 
++      value = tu_a725_magic_reg(phys_dev, magic_reg.reg, value);
+       tu_cs_emit_write_reg(cs, magic_reg.reg, value);
+    }
+ 
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index ee3dffe..1ef69d0 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -58,6 +58,15 @@ static const struct debug_control tu_debug_options[] = {
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
+    { "nodrawwfm", TU_DEBUG_NODRAWWFM },
++   { "a725_tpl1", TU_DEBUG_A725_TPL1 },
++   { "a725_hlsq", TU_DEBUG_A725_HLSQ },
++   { "a725_ccu", TU_DEBUG_A725_CCU },
++   { "a725_chicken", TU_DEBUG_A725_CHICKEN },
++   { "a725_spdbg", TU_DEBUG_A725_SPDBG },
++   { "a725_chicken1", TU_DEBUG_A725_CHICKEN1 },
++   { "a725_uche", TU_DEBUG_A725_UCHE },
++   { "a725_ways", TU_DEBUG_A725_WAYS },
++   { "a725_hint", TU_DEBUG_A725_HINT },
+    { NULL, 0 }
+ };
+ 
+@@ -74,7 +83,13 @@ const uint64_t tu_runtime_debug_flags =
+    TU_DEBUG_RAST_ORDER | TU_DEBUG_UNALIGNED_STORE |
+    TU_DEBUG_LOG_SKIP_GMEM_OPS | TU_DEBUG_3D_LOAD | TU_DEBUG_FDM |
+    TU_DEBUG_NO_CONCURRENT_RESOLVES | TU_DEBUG_NO_CONCURRENT_UNRESOLVES |
+-   TU_DEBUG_NO_BIN_MERGING | TU_DEBUG_NODRAWWFM;
++   TU_DEBUG_NO_BIN_MERGING | TU_DEBUG_NODRAWWFM |
++   /* A725_WAYS and A725_HINT are left out: they change how caches and UBWC
++    * data are laid out, so they can only be set at startup.
++    */
++   TU_DEBUG_A725_TPL1 | TU_DEBUG_A725_HLSQ | TU_DEBUG_A725_CCU |
++   TU_DEBUG_A725_CHICKEN | TU_DEBUG_A725_SPDBG | TU_DEBUG_A725_CHICKEN1 |
++   TU_DEBUG_A725_UCHE;
+ 
+ os_file_notifier_t tu_debug_notifier;
+ struct tu_env tu_env;
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index 77585b4..caaa5ad 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -76,6 +76,17 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
+    TU_DEBUG_NODRAWWFM                = BITFIELD64_BIT(48),
++
++   /* A725: use the value of Qualcomm's driver for one magic register. */
++   TU_DEBUG_A725_TPL1                = BITFIELD64_BIT(49),
++   TU_DEBUG_A725_HLSQ                = BITFIELD64_BIT(50),
++   TU_DEBUG_A725_CCU                 = BITFIELD64_BIT(51),
++   TU_DEBUG_A725_CHICKEN             = BITFIELD64_BIT(52),
++   TU_DEBUG_A725_SPDBG               = BITFIELD64_BIT(53),
++   TU_DEBUG_A725_CHICKEN1            = BITFIELD64_BIT(54),
++   TU_DEBUG_A725_UCHE                = BITFIELD64_BIT(55),
++   TU_DEBUG_A725_WAYS                = BITFIELD64_BIT(56),
++   TU_DEBUG_A725_HINT                = BITFIELD64_BIT(57),
+ };
+ 
+ struct tu_env {
