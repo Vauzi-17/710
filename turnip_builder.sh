@@ -16,7 +16,7 @@
 #   BUILD_VERSION     Release version, e.g. 3.9 (used in zip name and meta.json)
 #   BUILD_TARGET      android (default) or glibc
 #   MESA_REPO         Mesa git repository   (default: upstream GitLab)
-#   MESA_REF          Branch, tag or commit (default: the commit this branch is tested on)
+#   MESA_REF          Branch, tag or commit (default: main)
 #   BUILD_VARIANTS    Which builds to make: "all" (default), or a space
 #                     separated list such as "base" or "base lf"
 #   PATCH_DIR         Patch folder          (default: ./patches)
@@ -53,7 +53,7 @@ srcdir="$workdir/mesa"
 
 BUILD_VERSION="${BUILD_VERSION:-}"
 MESA_REPO="${MESA_REPO:-https://gitlab.freedesktop.org/mesa/mesa}"
-MESA_REF="${MESA_REF:-6bdce2d3e53f35b3bed209688bffe83c0757b272}"
+MESA_REF="${MESA_REF:-main}"
 BUILD_VARIANTS="${BUILD_VARIANTS:-all}"
 PATCH_DIR="${PATCH_DIR:-$rootdir/patches}"
 OUT_DIR="${OUT_DIR:-$rootdir/out}"

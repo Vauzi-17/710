@@ -20,7 +20,7 @@ on:
         description: 'Mesa branch, tag or commit'
         required: false
         type: string
-        default: '6bdce2d3e53f35b3bed209688bffe83c0757b272'
+        default: 'main'
       variants:
         description: '"all" = standard build + every patches/variants/* folder, or e.g. "base" / "base lf"'
         required: false
@@ -77,7 +77,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         INPUT_VERSION: ${{ inputs.version }}
-        MESA_REF: ${{ inputs.mesa_ref || '6bdce2d3e53f35b3bed209688bffe83c0757b272' }}
+        MESA_REF: ${{ inputs.mesa_ref || 'main' }}
         # Scheduled runs have no inputs: release the Android build only.
         DO_RELEASE: ${{ github.event_name == 'schedule' || inputs.release }}
         GLIBC: ${{ github.event_name != 'schedule' && inputs.glibc }}
