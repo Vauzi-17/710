@@ -1,0 +1,211 @@
+From d59bf78461e62e041e157afed87a41588fd8f2d0 Mon Sep 17 00:00:00 2001
+From: Artem Peshkov <slimstalker@gmail.com>
+Date: Sun, 20 Dec 2026 14:59:13 +0000
+Subject: [PATCH] ir3/spill: pack next-use distances to cut memory use
+
+Ace Combat 8 aborted during pipeline compilation on Turnip through
+vkd3d-proton. The next-use arrays alone took up to 344 MiB per compute
+shader, with one large shader allocating 5,846 arrays.
+
+Only definitions live at a block boundary can have a finite next-use
+distance there. Pack distances in the order of the existing live-in and
+live-out bitsets. The forward spill pass already visits live-ins in
+that order.
+
+Reuse one dense scratch array for the reverse walk and edge updates.
+Free it and the live-out distances once the analysis converges.
+
+On Android with an Adreno 840, the process mapping count after loading
+stayed near 21,000 instead of climbing to about 65,900. The game reached
+the main menu and ran for six minutes without crashing.
+
+Generated-by: LLM
+Link: https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47665
+---
+ src/freedreno/ir3/ir3_spill.c | 92 +++++++++++++++++++++++------------
+ 1 file changed, 61 insertions(+), 31 deletions(-)
+
+diff --git a/src/freedreno/ir3/ir3_spill.c b/src/freedreno/ir3/ir3_spill.c
+index 503f49cf4012..62be658a1761 100644
+--- a/src/freedreno/ir3/ir3_spill.c
++++ b/src/freedreno/ir3/ir3_spill.c
+@@ -67,6 +67,9 @@ struct ra_spill_interval {
+ };
+ 
+ struct ra_spill_block_state {
++   /* Packed in the order of the live-out and live-in bits, respectively.
++    * Only definitions live at a boundary can have a finite distance there.
++    */
+    unsigned *next_use_end;
+    unsigned *next_use_start;
+ 
+@@ -202,8 +205,12 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+                             unsigned *tmp_next_use)
+ {
+    struct ra_spill_block_state *state = &ctx->blocks[block->index];
+-   memcpy(tmp_next_use, state->next_use_end,
+-          ctx->live->definitions_count * sizeof(*tmp_next_use));
++   const struct ir3_liveness *live = ctx->live;
++   unsigned defs = live->definitions_count;
++   unsigned name, idx = 0;
++   BITSET_FOREACH_SET (name, live->live_out[block->index], defs) {
++      tmp_next_use[name] = state->next_use_end[idx++];
++   }
+ 
+    unsigned cycle = state->cycles;
+    foreach_instr_rev (instr, &block->instr_list) {
+@@ -238,8 +245,14 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+       }
+    }
+ 
+-   memcpy(state->next_use_start, tmp_next_use,
+-          ctx->live->definitions_count * sizeof(*tmp_next_use));
++   /* The reverse walk killed every local definition, so clearing the
++    * live-ins resets the whole scratch array to UINT_MAX.
++    */
++   idx = 0;
++   BITSET_FOREACH_SET (name, live->live_in[block->index], defs) {
++      state->next_use_start[idx++] = tmp_next_use[name];
++      tmp_next_use[name] = UINT_MAX;
++   }
+ 
+    bool progress = false;
+    for (unsigned i = 0; i < block->predecessors_count; i++) {
+@@ -254,14 +267,14 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+       bool loop_exit = pred->loop_depth < block->loop_depth;
+       unsigned block_distance = pred_state->cycles + (loop_exit ? 100000 : 0);
+ 
+-      for (unsigned j = 0; j < ctx->live->definitions_count; j++) {
+-         if (state->next_use_start[j] < UINT_MAX &&
+-             state->next_use_start[j] + block_distance <
+-             pred_state->next_use_end[j]) {
+-            pred_state->next_use_end[j] = state->next_use_start[j] +
+-               block_distance;
+-            progress = true;
+-         }
++      /* Combine live-through and phi uses on this edge before updating
++       * the predecessor. Both are in its live-out set.
++       */
++      idx = 0;
++      BITSET_FOREACH_SET (name, live->live_in[block->index], defs) {
++         unsigned distance = state->next_use_start[idx++];
++         if (distance != UINT_MAX)
++            tmp_next_use[name] = distance + block_distance;
+       }
+ 
+       foreach_instr (phi, &block->instr_list) {
+@@ -270,13 +283,22 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+          if (!phi->srcs[i]->def)
+             continue;
+          unsigned src = phi->srcs[i]->def->name;
+-         if (phi->dsts[0]->next_use < UINT_MAX &&
+-             phi->dsts[0]->next_use + block_distance <
+-             pred_state->next_use_end[src]) {
+-            pred_state->next_use_end[src] = phi->dsts[0]->next_use +
+-               block_distance;
++         unsigned distance = phi->dsts[0]->next_use;
++         if (distance != UINT_MAX) {
++            assert(BITSET_TEST(live->live_out[pred->index], src));
++            tmp_next_use[src] =
++               MIN2(tmp_next_use[src], distance + block_distance);
++         }
++      }
++
++      idx = 0;
++      BITSET_FOREACH_SET (name, live->live_out[pred->index], defs) {
++         if (tmp_next_use[name] < pred_state->next_use_end[idx]) {
++            pred_state->next_use_end[idx] = tmp_next_use[name];
+             progress = true;
+          }
++         tmp_next_use[name] = UINT_MAX;
++         idx++;
+       }
+    }
+ 
+@@ -286,20 +308,22 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+ static void
+ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+ {
+-   for (unsigned i = 0; i < ctx->live->block_count; i++) {
+-      ctx->blocks[i].next_use_start =
+-         ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+-      ctx->blocks[i].next_use_end =
+-         ralloc_array(ctx, unsigned, ctx->live->definitions_count);
++   const struct ir3_liveness *live = ctx->live;
++   unsigned words = BITSET_WORDS(live->definitions_count);
+ 
+-      for (unsigned j = 0; j < ctx->live->definitions_count; j++) {
+-         ctx->blocks[i].next_use_start[j] = UINT_MAX;
+-         ctx->blocks[i].next_use_end[j] = UINT_MAX;
+-      }
+-   }
++   /* Only the live-in distances are needed after convergence. */
++   linear_ctx *starts = linear_context(ctx);
++   linear_ctx *ends = linear_context(ctx);
+ 
+    foreach_block (block, &ir->block_list) {
+       struct ra_spill_block_state *state = &ctx->blocks[block->index];
++      unsigned in = __bitset_count(live->live_in[block->index], words);
++      unsigned out = __bitset_count(live->live_out[block->index], words);
++      state->next_use_start = linear_alloc_array(starts, unsigned, in);
++      state->next_use_end = linear_alloc_array(ends, unsigned, out);
++      for (unsigned i = 0; i < out; i++)
++         state->next_use_end[i] = UINT_MAX;
++
+       state->cycles = 0;
+       foreach_instr (instr, &block->instr_list) {
+          state->cycles += instr_cycles(instr);
+@@ -310,7 +334,9 @@ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+    }
+ 
+    unsigned *tmp_next_use =
+-      ralloc_array(ctx, unsigned, ctx->live->definitions_count);
++      ralloc_array(ctx, unsigned, live->definitions_count);
++   for (unsigned i = 0; i < live->definitions_count; i++)
++      tmp_next_use[i] = UINT_MAX;
+ 
+    bool progress = true;
+    while (progress) {
+@@ -319,6 +345,9 @@ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+          progress |= compute_block_next_distance(ctx, block, tmp_next_use);
+       }
+    }
++
++   ralloc_free(tmp_next_use);
++   linear_free_context(ends);
+ }
+ 
+ static bool
+@@ -1340,13 +1369,13 @@ remove_input_phi(struct ra_spill_ctx *ctx, struct ir3_instruction *instr)
+ 
+ static void
+ handle_live_in(struct ra_spill_ctx *ctx, struct ir3_block *block,
+-               struct ir3_register *def)
++               struct ir3_register *def, unsigned live_in_idx)
+ {
+    struct ra_spill_interval *interval = ctx->intervals[def->name];
+    ra_spill_interval_init(interval, def);
+    if (ctx->spilling) {
+       interval->next_use_distance =
+-         ctx->blocks[block->index].next_use_start[def->name];
++         ctx->blocks[block->index].next_use_start[live_in_idx];
+    }
+ 
+    ra_spill_ctx_insert(ctx, interval);
+@@ -1869,11 +1898,12 @@ handle_block(struct ra_spill_ctx *ctx, struct ir3_block *block)
+    rb_tree_init(&ctx->full_live_intervals);
+    rb_tree_init(&ctx->half_live_intervals);
+ 
++   unsigned live_in_idx = 0;
+    unsigned name;
+    BITSET_FOREACH_SET (name, ctx->live->live_in[block->index],
+                        ctx->live->definitions_count) {
+       struct ir3_register *reg = ctx->live->definitions[name];
+-      handle_live_in(ctx, block, reg);
++      handle_live_in(ctx, block, reg, live_in_idx++);
+    }
+ 
+    foreach_instr (instr, &block->instr_list) {
+-- 
+GitLab
+
