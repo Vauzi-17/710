@@ -1,0 +1,97 @@
+Subject: [PATCH] tu: Add a switch that keeps mutable images tiled
+
+A mutable image without a format list could get a view with a swapped format,
+such as B8G8R8A8, which a tiled image without UBWC cannot hold. Turnip then
+makes the image linear on GPUs without ubwc_all_formats_compatible, such as
+the A725. vkd3d-proton leaves the list out for many render targets, so much of
+the lighting in a game like Resident Evil 4 ends up linear.
+
+TU_DEBUG=mutable_tiled keeps such an image tiled, if its own format is not
+swapped and it is not shared with other processes. UBWC stays off. A view that
+would show wrong colors is reported in the log. Off by default, and only
+useful at startup, because it changes how images are laid out.
+---
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index bfe41cb..d5ea24b 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -213,6 +213,17 @@ tu_image_view_init(struct tu_device *device,
+       }
+    }
+ 
++   if (TU_DEBUG(MUTABLE_TILED) && layouts[0]->tile_mode &&
++       !layouts[0]->is_mutable &&
++       iview->vk.format != image->vk.format &&
++       fd6_color_swap(format, TILE6_LINEAR, false) !=
++          fd6_color_swap(vk_format_to_pipe_format(image->vk.format),
++                         TILE6_LINEAR, false)) {
++      mesa_logw("mutable_tiled: %s view of a tiled %s image has wrong colors",
++                util_format_name(format),
++                util_format_name(vk_format_to_pipe_format(image->vk.format)));
++   }
++
+    if (aspect_mask == VK_IMAGE_ASPECT_COLOR_BIT &&
+        vk_format_get_plane_count(iview->vk.format) > 1) {
+       layouts[1] = &image->layout[1];
+@@ -483,6 +494,24 @@ format_list_has_swaps(const VkImageFormatListCreateInfo *fmt_list)
+    return false;
+ }
+ 
++/* Without a format list we have to expect a view with a swapped format, such
++ * as B8G8R8A8, and demote the image to linear. Direct3D 12 games hardly ever
++ * make such a view, but vkd3d-proton leaves the list out for many of their
++ * render targets, which then lose tiling for nothing. With mutable_tiled these
++ * images stay tiled, without UBWC. tu_image_view_init() reports every view
++ * that would get its channels in the wrong order.
++ */
++static bool
++assume_no_swapped_views(const struct tu_image *image,
++                        const VkImageFormatListCreateInfo *fmt_list)
++{
++   return TU_DEBUG(MUTABLE_TILED) &&
++          (!fmt_list || !fmt_list->viewFormatCount) &&
++          !image->vk.external_handle_types &&
++          !fd6_color_swap(vk_format_to_pipe_format(image->vk.format),
++                          TILE6_LINEAR, false);
++}
++
+ static bool
+ format_list_has_uncompressed_format(
+    const VkImageFormatListCreateInfo *fmt_list)
+@@ -676,7 +705,9 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+             }
+ 
+             bool r8g8_r16 = format_list_reinterprets_r8g8_r16(vk_format_to_pipe_format(image->vk.format), fmt_list);
+-            bool fmt_list_has_swaps = format_list_has_swaps(fmt_list);
++            bool fmt_list_has_swaps =
++               format_list_has_swaps(fmt_list) &&
++               !assume_no_swapped_views(image, fmt_list);
+ 
+             if (r8g8_r16 || fmt_list_has_swaps) {
+                ubwc_enabled = false;
+diff --git a/src/freedreno/vulkan/tu_util.cc b/src/freedreno/vulkan/tu_util.cc
+index 1ef69d0..ce405ba 100644
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -67,6 +67,7 @@ static const struct debug_control tu_debug_options[] = {
+    { "a725_uche", TU_DEBUG_A725_UCHE },
+    { "a725_ways", TU_DEBUG_A725_WAYS },
+    { "a725_hint", TU_DEBUG_A725_HINT },
++   { "mutable_tiled", TU_DEBUG_MUTABLE_TILED },
+    { NULL, 0 }
+ };
+ 
+diff --git a/src/freedreno/vulkan/tu_util.h b/src/freedreno/vulkan/tu_util.h
+index caaa5ad..e1a2120 100644
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -87,6 +87,9 @@ enum tu_debug_flags : uint64_t
+    TU_DEBUG_A725_UCHE                = BITFIELD64_BIT(55),
+    TU_DEBUG_A725_WAYS                = BITFIELD64_BIT(56),
+    TU_DEBUG_A725_HINT                = BITFIELD64_BIT(57),
++
++   /* Keep mutable images without a format list tiled. Startup only. */
++   TU_DEBUG_MUTABLE_TILED            = BITFIELD64_BIT(58),
+ };
+ 
+ struct tu_env {
