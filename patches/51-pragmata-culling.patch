@@ -1,0 +1,99 @@
+From: Nandinho
+Subject: tu: geometry fix for the culling shaders of PRAGMATA
+
+Source: nandinho00/RE-Turnip-A725, release oni-cull03-batch, 0002-pragmata-retail-culling.patch.
+Only for PRAGMATA.exe and only for shaders that match byte for byte.
+---
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 5c006bb..431779f 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -9,11 +9,14 @@
+ 
+ #include "tu_pipeline.h"
+ 
++#include <strings.h>
++
+ #include "nir/nir.h"
+ #include "nir/nir_builder.h"
+ #include "nir/nir_serialize.h"
+ #include "spirv/nir_spirv.h"
+ #include "spirv/spirv.h"
++#include "util/log.h"
+ #include "util/mesa-blake3.h"
+ #include "util/shader_stats.h"
+ #include "util/u_debug.h"
+@@ -5051,19 +5054,41 @@ tu_re_engine_local_queue(struct tu_device *dev,
+    const uint32_t *code = module ? reinterpret_cast<const uint32_t *>(module->data)
+                                  : in->pCode;
+    const size_t size = module ? module->size : in->codeSize;
+-   static const struct {
++   struct tu_local_queue_signature {
+       uint64_t fnv1;
+       uint32_t bytes;
+       uint16_t cmp[3];
+-   } queues[] = {
+-      { UINT64_C(0x72b19b7ccb4537af), 35828, {1807, 2694, 4043} },
+-      { UINT64_C(0xc3a19dfe26c7ce53), 48748, {5326, 5888, 7237} },
+-      { UINT64_C(0xc9c9fb00194d9022), 35932, {1698, 2260, 3609} },
+-      { UINT64_C(0xd9b38bbe88d605b4), 38368, {1905, 2792, 4141} },
+-      { UINT64_C(0xe0b78cd853a9e3f2), 36520, {1706, 2268, 3617} },
++      bool observe_only;
++   };
++   static const struct tu_local_queue_signature re_engine_queues[] = {
++      { UINT64_C(0x72b19b7ccb4537af), 35828, {1807, 2694, 4043}, false },
++      { UINT64_C(0xc3a19dfe26c7ce53), 48748, {5326, 5888, 7237}, false },
++      { UINT64_C(0xc9c9fb00194d9022), 35932, {1698, 2260, 3609}, false },
++      { UINT64_C(0xd9b38bbe88d605b4), 38368, {1905, 2792, 4141}, false },
++      { UINT64_C(0xe0b78cd853a9e3f2), 36520, {1706, 2268, 3617}, false },
+    };
+ 
+-   for (const auto &q : queues) {
++   /* Only the validated WG32 variants receive the rewrite. Observe WG128
++    * without touching control flow around its workgroup barriers. */
++   static const struct tu_local_queue_signature pragmata_queues[] = {
++      { UINT64_C(0x4868017f05a85e17), 39760, {1849, 3673, 5008}, true },
++      { UINT64_C(0x126728aba5f87b7c), 36604, {1724, 2285, 3620}, true },
++      { UINT64_C(0x21a618c90fbffa2b), 36084, {1821, 2726, 4075}, false },
++      { UINT64_C(0x8ed614e2d23f0004), 48880, {5356, 5917, 7252}, true },
++      { UINT64_C(0x8759b30396958459), 42300, {1947, 3771, 5106}, true },
++      { UINT64_C(0x385cf4c6d3976101), 49004, {5352, 5920, 7269}, false },
++      { UINT64_C(0x3897e988f0f5900d), 36728, {1720, 2288, 3637}, false },
++      { UINT64_C(0x5cef24d0cdc37b1c), 38624, {1919, 2824, 4173}, false },
++      { UINT64_C(0xec13f19cb4f12b6f), 36140, {1712, 2280, 3629}, false },
++   };
++   const char *app = dev->instance->vk.app_info.app_name;
++   const bool pragmata = app && !strcasecmp(app, "PRAGMATA.exe");
++   const auto *queues = pragmata ? pragmata_queues : re_engine_queues;
++   const unsigned num_queues = pragmata ? ARRAY_SIZE(pragmata_queues) :
++                                         ARRAY_SIZE(re_engine_queues);
++
++   for (unsigned index = 0; index < num_queues; ++index) {
++      const auto &q = queues[index];
+       if (size != q.bytes)
+          continue;
+       uint64_t hash = UINT64_C(0xcbf29ce484222325);
+@@ -5072,6 +5097,13 @@ tu_re_engine_local_queue(struct tu_device *dev,
+       if (hash != q.fnv1)
+          continue;
+ 
++      if (q.observe_only) {
++         if (TU_DEBUG(STARTUP))
++            mesa_logi("PRAG-CULL01: untouched WG128 SPIR-V %016llx (%u bytes)",
++                      (unsigned long long)q.fnv1, q.bytes);
++         return VK_SUCCESS;
++      }
++
+       for (unsigned i = 0; i < ARRAY_SIZE(q.cmp); i++) {
+          const auto op = i ? SpvOpUGreaterThan : SpvOpSGreaterThan;
+          if (code[q.cmp[i]] != ((5u << 16) | op))
+@@ -5090,6 +5122,9 @@ tu_re_engine_local_queue(struct tu_device *dev,
+          words[pos + 3] = words[pos + 4];
+       _mesa_blake3_compute(words, size, copy->hash);
+       *out = copy;
++      if (pragmata && TU_DEBUG(STARTUP))
++         mesa_logi("PRAG-CULL01: matched SPIR-V %016llx (%u bytes)",
++                   (unsigned long long)q.fnv1, q.bytes);
+       break;
+    }
+    return VK_SUCCESS;
